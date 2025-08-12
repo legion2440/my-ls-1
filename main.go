@@ -1,0 +1,360 @@
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Flags хранит состояние флагов командной строки, переданных программе.
+type Flags struct {
+	l bool // -l: длинный формат вывода
+	R bool // -R: рекурсивный обход
+	a bool // -a: включать скрытые файлы
+	r bool // -r: обратный порядок сортировки
+	t bool // -t: сортировка по времени изменения
+}
+
+// parseArgs обрабатывает аргументы командной строки и возвращает разобранные флаги
+// и срез путей.
+func parseArgs(args []string) (*Flags, []string) {
+	flags := &Flags{}
+	paths := []string{}
+
+	for _, arg := range args {
+		if len(arg) > 1 && arg[0] == '-' {
+			for _, char := range arg[1:] {
+				switch char {
+				case 'l':
+					flags.l = true
+				case 'R':
+					flags.R = true
+				case 'a':
+					flags.a = true
+				case 'r':
+					flags.r = true
+				case 't':
+					flags.t = true
+				default:
+					fmt.Printf("my-ls: invalid option -- '%c'\n", char)
+					os.Exit(1)
+				}
+			}
+		} else {
+			paths = append(paths, arg)
+		}
+	}
+
+	if len(paths) == 0 {
+		paths = append(paths, ".")
+	}
+
+	return flags, paths
+}
+
+// formatPermissions преобразует режим доступа файла в стандартную строку прав `ls -l`.
+func formatPermissions(m fs.FileMode) string {
+	perms := make([]byte, 10)
+	switch {
+	case m.IsDir():
+		perms[0] = 'd'
+	case m&fs.ModeSymlink != 0:
+		perms[0] = 'l'
+	case m&fs.ModeDevice != 0 && m&fs.ModeCharDevice != 0:
+		perms[0] = 'c'
+	case m&fs.ModeDevice != 0:
+		perms[0] = 'b'
+	default:
+		perms[0] = '-'
+	}
+
+	if m&0400 != 0 {
+		perms[1] = 'r'
+	} else {
+		perms[1] = '-'
+	}
+	if m&0200 != 0 {
+		perms[2] = 'w'
+	} else {
+		perms[2] = '-'
+	}
+	if m&0100 != 0 {
+		perms[3] = 'x'
+	} else {
+		perms[3] = '-'
+	}
+	if m&0040 != 0 {
+		perms[4] = 'r'
+	} else {
+		perms[4] = '-'
+	}
+	if m&0020 != 0 {
+		perms[5] = 'w'
+	} else {
+		perms[5] = '-'
+	}
+	if m&0010 != 0 {
+		perms[6] = 'x'
+	} else {
+		perms[6] = '-'
+	}
+	if m&0004 != 0 {
+		perms[7] = 'r'
+	} else {
+		perms[7] = '-'
+	}
+	if m&0002 != 0 {
+		perms[8] = 'w'
+	} else {
+		perms[8] = '-'
+	}
+	if m&0001 != 0 {
+		perms[9] = 'x'
+	} else {
+		perms[9] = '-'
+	}
+
+	if m&fs.ModeSetuid != 0 {
+		if perms[3] == 'x' {
+			perms[3] = 's'
+		} else {
+			perms[3] = 'S'
+		}
+	}
+	if m&fs.ModeSetgid != 0 {
+		if perms[6] == 'x' {
+			perms[6] = 's'
+		} else {
+			perms[6] = 'S'
+		}
+	}
+	if m&fs.ModeSticky != 0 {
+		if perms[9] == 'x' {
+			perms[9] = 't'
+		} else {
+			perms[9] = 'T'
+		}
+	}
+
+	return string(perms)
+}
+
+// formatTime форматирует время изменения для вывода в стиле `ls -l`.
+// Показывает ЧЧ:ММ для недавних файлов и год для старых.
+func formatTime(t time.Time) string {
+	if time.Since(t) < 6*30*24*time.Hour { // approx 6 months
+		return t.Format("Jan _2 15:04")
+	}
+	return t.Format("Jan _2  2006")
+}
+
+// printLongListing отвечает за логику вывода для флага -l. Она вычисляет
+// ширину колонок для выравнивания и выводит подробный, отформатированный список.
+func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
+	maxLinks := 0
+	maxSize := 0
+	maxOwner := 0
+	maxGroup := 0
+
+	detailsList := make([]platformDetails, len(entries))
+	for i, info := range entries {
+		details := getPlatformDetails(info)
+		detailsList[i] = details
+
+		linksStr := strconv.FormatUint(details.nlink, 10)
+		if len(linksStr) > maxLinks {
+			maxLinks = len(linksStr)
+		}
+
+		sizeStr := strconv.FormatInt(info.Size(), 10)
+		if len(sizeStr) > maxSize {
+			maxSize = len(sizeStr)
+		}
+
+		if len(details.owner) > maxOwner {
+			maxOwner = len(details.owner)
+		}
+
+		if len(details.group) > maxGroup {
+			maxGroup = len(details.group)
+		}
+	}
+
+	for i, info := range entries {
+		details := detailsList[i]
+
+		fmt.Printf("%s ", formatPermissions(info.Mode()))
+		linksStr := strconv.FormatUint(details.nlink, 10)
+		fmt.Printf("%*s ", maxLinks, linksStr)
+
+		fmt.Printf("%-*s ", maxOwner, details.owner)
+		fmt.Printf("%-*s ", maxGroup, details.group)
+
+		fmt.Printf("%*d ", maxSize, info.Size())
+		fmt.Printf("%s ", formatTime(info.ModTime()))
+		fmt.Print(names[i])
+
+		if info.Mode()&fs.ModeSymlink != 0 {
+			linkPath := names[i]
+			if basePath != "" {
+				linkPath = basePath + "/" + names[i]
+			}
+			linkTarget, err := os.Readlink(linkPath)
+			if err == nil {
+				fmt.Printf(" -> %s", linkTarget)
+			}
+		}
+		fmt.Println()
+	}
+}
+
+// listEntries читает директорию, сортирует ее содержимое в соответствии с активными флагами,
+// а затем выводит его. Вызывает себя рекурсивно, если установлен флаг -R.
+func listEntries(path string, flags *Flags) {
+	files, err := os.ReadDir(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+		return
+	}
+
+	type fileEntry struct {
+		entry os.DirEntry
+		info  fs.FileInfo
+	}
+
+	var entries []fileEntry
+	for _, file := range files {
+		if !flags.a && file.Name()[0] == '.' {
+			continue
+		}
+		info, err := file.Info()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "my-ls: cannot stat '%s': %v\n", file.Name(), err)
+			continue
+		}
+		entries = append(entries, fileEntry{entry: file, info: info})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		var result bool
+		if flags.t {
+			if entries[i].info.ModTime().Equal(entries[j].info.ModTime()) {
+				result = entries[i].entry.Name() < entries[j].entry.Name()
+			} else {
+				result = entries[i].info.ModTime().After(entries[j].info.ModTime())
+			}
+		} else {
+			result = entries[i].entry.Name() < entries[j].entry.Name()
+		}
+		if flags.r {
+			return !result
+		}
+		return result
+	})
+
+	if !flags.l {
+		for _, e := range entries {
+			fmt.Println(e.entry.Name())
+		}
+	} else {
+		var totalBlocks int64
+		var listingInfos []fs.FileInfo
+		var listingNames []string
+		for _, e := range entries {
+			listingInfos = append(listingInfos, e.info)
+			listingNames = append(listingNames, e.entry.Name())
+		details := getPlatformDetails(e.info)
+		totalBlocks += details.blocks
+		}
+	// The block size for the "total" line can vary.
+	// On Linux, it's typically 1024-byte blocks, while stat.Blocks is 512-byte.
+	// On other systems, it might be different. This heuristic is for Linux.
+	fmt.Printf("total %d\n", totalBlocks/2)
+		if len(entries) > 0 {
+		printLongListing(listingInfos, listingNames, path)
+		}
+	}
+
+	if flags.R {
+		for _, e := range entries {
+			if e.info.IsDir() && e.entry.Name() != "." && e.entry.Name() != ".." {
+				newPath := strings.TrimRight(path, "/") + "/" + e.entry.Name()
+				fmt.Printf("\n%s:\n", newPath)
+				listEntries(newPath, flags)
+			}
+		}
+	}
+}
+
+// main является точкой входа в программу. Она организует парсинг аргументов,
+// разделение файлов и директорий и вызов соответствующих функций для их вывода.
+func main() {
+	flags, paths := parseArgs(os.Args[1:])
+
+	var fileArgs []string
+	var dirArgs []string
+	var invalidPaths []string
+
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			invalidPaths = append(invalidPaths, path)
+			continue
+		}
+
+		isDir := info.IsDir()
+		if !flags.l && info.Mode()&fs.ModeSymlink != 0 {
+			statInfo, err := os.Stat(path)
+			if err == nil && statInfo.IsDir() {
+				isDir = true
+			}
+		}
+
+		if isDir {
+			dirArgs = append(dirArgs, path)
+		} else {
+			fileArgs = append(fileArgs, path)
+		}
+	}
+
+	sort.Strings(invalidPaths)
+	for _, path := range invalidPaths {
+		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+	}
+
+	sort.Strings(fileArgs)
+	sort.Strings(dirArgs)
+
+	if len(fileArgs) > 0 {
+		if flags.l {
+			var fileInfos []fs.FileInfo
+			for _, name := range fileArgs {
+				info, _ := os.Lstat(name)
+				fileInfos = append(fileInfos, info)
+			}
+			printLongListing(fileInfos, fileArgs, "")
+		} else {
+			for _, name := range fileArgs {
+				fmt.Println(name)
+			}
+		}
+	}
+
+	if len(fileArgs) > 0 && len(dirArgs) > 0 {
+		fmt.Println()
+	}
+
+	for i, dir := range dirArgs {
+		if len(fileArgs)+len(dirArgs) > 1 || flags.R {
+			fmt.Printf("%s:\n", dir)
+		}
+		listEntries(dir, flags)
+		if i < len(dirArgs)-1 {
+			fmt.Println()
+		}
+	}
+}
