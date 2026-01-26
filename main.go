@@ -201,7 +201,11 @@ func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
 		fmt.Printf("%-*s ", maxOwner, details.owner)
 		fmt.Printf("%-*s ", maxGroup, details.group)
 
-		fmt.Printf("%*d ", maxSize, info.Size())
+		sizeOut := strconv.FormatInt(info.Size(), 10)
+		if devStr, ok := deviceNumbers(info); ok {
+			sizeOut = devStr
+		}
+		fmt.Printf("%*s ", maxSize, sizeOut)
 		fmt.Printf("%s ", formatTime(info.ModTime()))
 		fmt.Print(names[i])
 
