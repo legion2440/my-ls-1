@@ -153,6 +153,18 @@ func TestParseArgs(t *testing.T) {
 			expectedFlags: &Flags{},
 			expectedPaths: []string{"/tmp", "file.go"},
 		},
+		{
+			name:          "end of options",
+			args:          []string{"-l", "--", "-a", "file.go"},
+			expectedFlags: &Flags{l: true},
+			expectedPaths: []string{"-a", "file.go"},
+		},
+		{
+			name:          "single dash operand",
+			args:          []string{"-l", "-"},
+			expectedFlags: &Flags{l: true},
+			expectedPaths: []string{"-"},
+		},
 	}
 
 	for _, tc := range testCases {

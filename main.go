@@ -24,9 +24,14 @@ type Flags struct {
 func parseArgs(args []string) (*Flags, []string) {
 	flags := &Flags{}
 	paths := []string{}
+	afterDashDash := false
 
 	for _, arg := range args {
-		if len(arg) > 1 && arg[0] == '-' {
+		if !afterDashDash && arg == "--" {
+			afterDashDash = true
+			continue
+		}
+		if !afterDashDash && len(arg) > 1 && arg[0] == '-' {
 			for _, char := range arg[1:] {
 				switch char {
 				case 'l':
