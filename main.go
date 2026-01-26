@@ -355,6 +355,7 @@ func main() {
 	var fileArgs []string
 	var dirArgs []string
 	var invalidPaths []string
+	var permissionPaths []string
 	var notDirPaths []string
 	hadNotDirError := false
 	hadPermissionError := false
@@ -362,7 +363,10 @@ func main() {
 	for _, path := range paths {
 		info, err := os.Lstat(path)
 		if err != nil {
-			if strings.HasSuffix(path, "/") && errors.Is(err, syscall.ENOTDIR) {
+			if isPermissionError(err) {
+				permissionPaths = append(permissionPaths, path)
+				hadPermissionError = true
+			} else if strings.HasSuffix(path, "/") && errors.Is(err, syscall.ENOTDIR) {
 				notDirPaths = append(notDirPaths, path)
 				hadNotDirError = true
 			} else {
@@ -382,9 +386,16 @@ func main() {
 					dirArgs = append(dirArgs, path)
 					continue
 				}
-				if err != nil && !errors.Is(err, syscall.ENOTDIR) {
-					invalidPaths = append(invalidPaths, path)
-					continue
+				if err != nil {
+					if isPermissionError(err) {
+						permissionPaths = append(permissionPaths, path)
+						hadPermissionError = true
+						continue
+					}
+					if !errors.Is(err, syscall.ENOTDIR) {
+						invalidPaths = append(invalidPaths, path)
+						continue
+					}
 				}
 			}
 			notDirPaths = append(notDirPaths, path)
@@ -410,6 +421,11 @@ func main() {
 	sort.Strings(invalidPaths)
 	for _, path := range invalidPaths {
 		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+	}
+
+	sort.Strings(permissionPaths)
+	for _, path := range permissionPaths {
+		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': Permission denied\n", path)
 	}
 
 	sort.Strings(notDirPaths)
