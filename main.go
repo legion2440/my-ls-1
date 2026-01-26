@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -330,11 +332,39 @@ func main() {
 	var fileArgs []string
 	var dirArgs []string
 	var invalidPaths []string
+	var notDirPaths []string
+	hadNotDirError := false
 
 	for _, path := range paths {
 		info, err := os.Lstat(path)
 		if err != nil {
-			invalidPaths = append(invalidPaths, path)
+			if strings.HasSuffix(path, "/") && errors.Is(err, syscall.ENOTDIR) {
+				notDirPaths = append(notDirPaths, path)
+				hadNotDirError = true
+			} else {
+				invalidPaths = append(invalidPaths, path)
+			}
+			continue
+		}
+
+		if strings.HasSuffix(path, "/") {
+			if info.IsDir() {
+				dirArgs = append(dirArgs, path)
+				continue
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				statInfo, err := os.Stat(path)
+				if err == nil && statInfo.IsDir() {
+					dirArgs = append(dirArgs, path)
+					continue
+				}
+				if err != nil && !errors.Is(err, syscall.ENOTDIR) {
+					invalidPaths = append(invalidPaths, path)
+					continue
+				}
+			}
+			notDirPaths = append(notDirPaths, path)
+			hadNotDirError = true
 			continue
 		}
 
@@ -356,6 +386,11 @@ func main() {
 	sort.Strings(invalidPaths)
 	for _, path := range invalidPaths {
 		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+	}
+
+	sort.Strings(notDirPaths)
+	for _, path := range notDirPaths {
+		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': Not a directory\n", path)
 	}
 
 	sort.Strings(fileArgs)
@@ -388,5 +423,9 @@ func main() {
 		if i < len(dirArgs)-1 {
 			fmt.Println()
 		}
+	}
+
+	if hadNotDirError {
+		os.Exit(1)
 	}
 }
