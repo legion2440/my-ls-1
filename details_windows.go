@@ -9,7 +9,7 @@ import (
 // getPlatformDetails provides a placeholder implementation for Windows.
 // Windows does not have the same concepts of nlink, owner/group UIDs, or blocks
 // in the same way Unix-like systems do. This provides sensible defaults.
-func getPlatformDetails(info fs.FileInfo) platformDetails {
+func getPlatformDetails(_ fs.FileInfo) platformDetails {
 	// The fs.FileInfo.Sys() on Windows returns *syscall.Win32FileAttributeData,
 	// which does not contain the same fields as the Unix Stat_t.
 	// For simplicity, we return default values. A more complex implementation

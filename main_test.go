@@ -1,182 +1,819 @@
+//go:build linux
+
 package main
 
 import (
+	"bufio"
 	"bytes"
-	"io"
+	"fmt"
 	"os"
-	"reflect"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
-// setupTestDir creates a temporary directory structure for testing.
-func setupTestDir(t *testing.T) {
+func run(cmd string, args ...string) (string, int) {
+	c := exec.Command(cmd, args...)
+	c.Env = append(os.Environ(), "LC_ALL=C")
+	var out bytes.Buffer
+	c.Stdout = &out
+	c.Stderr = &out
+	err := c.Run()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return normalize(out.String()), exitErr.ExitCode()
+		}
+		return normalize(out.String()), 1
+	}
+	return normalize(out.String()), 0
+}
+
+func runCmd(name string, args ...string) (string, string, int, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var outBuf bytes.Buffer
+	var errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+	stdout := strings.ReplaceAll(outBuf.String(), "\r\n", "\n")
+	stderr := strings.ReplaceAll(errBuf.String(), "\r\n", "\n")
+	return stdout, stderr, exitCode, err
+}
+
+var moduleRoot string
+
+func repoRoot(t *testing.T) string {
 	t.Helper()
-	os.MkdirAll("test_temp/sub", 0755)
-
-	// 1. Create all files
-	os.WriteFile("test_temp/a_file.txt", []byte(""), 0644)
-	os.WriteFile("test_temp/z_file.txt", []byte(""), 0644)
-	os.WriteFile("test_temp/.hidden", []byte(""), 0644)
-	os.WriteFile("test_temp/sub/b_file.txt", []byte(""), 0644)
-
-	// 2. Set all times *after* file creation
-	timeA := time.Date(2024, 1, 1, 12, 30, 0, 0, time.UTC) // Newest
-	timeB := timeA.Add(-1 * time.Hour)                     // Middle
-	timeC := timeB.Add(-1 * time.Hour)                     // Oldest
-
-	os.Chtimes("test_temp/a_file.txt", timeA, timeA)
-	os.Chtimes("test_temp/.hidden", timeA, timeA)
-	os.Chtimes("test_temp/z_file.txt", timeC, timeC)
-	os.Chtimes("test_temp/sub", timeB, timeB) // This must be after its contents are modified
-}
-
-// captureOutput runs a function and captures its stdout and stderr.
-func captureOutput(f func()) string {
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	f()
-
-	w.Close()
-	os.Stdout = oldStdout
-
-	var buf bytes.Buffer
-	io.Copy(&buf, r)
-	return buf.String()
-}
-
-func TestMain(m *testing.M) {
-	// Setup can be done here if it's for all tests in the package
-	// but doing it per-test can provide better isolation.
-	os.Exit(m.Run())
-}
-
-func TestListEntries(t *testing.T) {
-	setupTestDir(t)
-	defer os.RemoveAll("test_temp")
-
-	testCases := []struct {
-		name        string
-		flags       *Flags
-		path        string
-		expectedOut string
-	}{
-		{
-			name:        "no flags",
-			flags:       &Flags{},
-			path:        "test_temp",
-			expectedOut: "a_file.txt\nsub\nz_file.txt\n",
-		},
-		{
-			name:        "-a flag",
-			flags:       &Flags{a: true},
-			path:        "test_temp",
-			expectedOut: ".\n..\n.hidden\na_file.txt\nsub\nz_file.txt\n",
-		},
-		{
-			name:        "-r flag",
-			flags:       &Flags{r: true},
-			path:        "test_temp",
-			expectedOut: "z_file.txt\nsub\na_file.txt\n",
-		},
-		{
-			name:        "-t flag",
-			flags:       &Flags{t: true},
-			path:        "test_temp",
-			expectedOut: "a_file.txt\nsub\nz_file.txt\n", // a_file is newer
-		},
-		{
-			name:        "-tr flags",
-			flags:       &Flags{t: true, r: true},
-			path:        "test_temp",
-			expectedOut: "z_file.txt\nsub\na_file.txt\n", // z_file is older
-		},
-		{
-			name:        "-R flag",
-			flags:       &Flags{R: true},
-			path:        "test_temp",
-			expectedOut: "a_file.txt\nsub\nz_file.txt\n\ntest_temp/sub:\nb_file.txt\n",
-		},
+	if moduleRoot != "" {
+		return moduleRoot
 	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatalf("runtime.Caller failed")
+	}
+	moduleRoot = filepath.Dir(file)
+	return moduleRoot
+}
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			output := captureOutput(func() {
-				_ = listEntries(tc.path, tc.flags)
-			})
-			// Normalize line endings for comparison
-			normalizedOut := strings.ReplaceAll(output, "\r\n", "\n")
-			if normalizedOut != tc.expectedOut {
-				t.Errorf("Output mismatch:\ngot:\n%s\nwant:\n%s", normalizedOut, tc.expectedOut)
+func buildOurBin(t *testing.T) (string, func()) {
+	t.Helper()
+	tmpDir, err := os.MkdirTemp("", "myls_bin")
+	if err != nil {
+		t.Fatalf("mkdtemp: %v", err)
+	}
+	bin := filepath.Join(tmpDir, "my-ls-testbin")
+	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Dir = repoRoot(t)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		t.Fatalf("build our bin: %v\n%s", err, out.String())
+	}
+	cleanup := func() {
+		_ = os.RemoveAll(tmpDir)
+	}
+	return bin, cleanup
+}
+
+func runOur(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	bin, cleanup := buildOurBin(t)
+	defer cleanup()
+	return run(bin, args...)
+}
+
+func runLs(args ...string) (string, int) {
+	cmd := exec.Command("ls", append([]string{"--color=never", "--indicator-style=none"}, args...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return normalize(out.String()), exitErr.ExitCode()
+		}
+		return normalize(out.String()), 1
+	}
+	return normalize(out.String()), 0
+}
+
+func normalize(s string, tmpRoots ...string) string {
+	norm := strings.ReplaceAll(s, "\r\n", "\n")
+	for i, root := range tmpRoots {
+		marker := fmt.Sprintf("/tmp/%d", i+1)
+		if len(tmpRoots) == 1 {
+			marker = "/TMP"
+		}
+		norm = strings.ReplaceAll(norm, root, marker)
+	}
+	norm = strings.ReplaceAll(norm, "my-ls:", "ls:")
+	norm = strings.ReplaceAll(norm, " @ ", " ")
+	norm = strings.ReplaceAll(norm, " + ", " ")
+	return norm
+}
+
+func stripExitStatus(s string) string {
+	var lines []string
+	scanner := bufio.NewScanner(strings.NewReader(s))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "exit status ") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return s
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func touchWithMtime(path string, sec int64) {
+	_ = os.WriteFile(path, []byte(""), 0o644)
+	ts := time.Unix(sec, 0)
+	_ = os.Chtimes(path, ts, ts)
+}
+
+func mkTree(t *testing.T, root string, files map[string]int64) {
+	t.Helper()
+	for rel, mtime := range files {
+		relPath := filepath.FromSlash(rel)
+		fullPath := filepath.Join(root, relPath)
+		if strings.HasSuffix(rel, "/") || strings.HasSuffix(rel, string(os.PathSeparator)) {
+			if err := os.MkdirAll(fullPath, 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
 			}
-		})
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if mtime == 0 {
+			if err := os.WriteFile(fullPath, []byte(""), 0o644); err != nil {
+				t.Fatalf("write file: %v", err)
+			}
+			continue
+		}
+		touchWithMtime(fullPath, mtime)
 	}
 }
 
-func TestParseArgs(t *testing.T) {
-	testCases := []struct {
-		name          string
-		args          []string
-		expectedFlags *Flags
-		expectedPaths []string
-	}{
-		{
-			name:          "no arguments",
-			args:          []string{},
-			expectedFlags: &Flags{},
-			expectedPaths: []string{"."},
-		},
-		{
-			name:          "single flag",
-			args:          []string{"-l"},
-			expectedFlags: &Flags{l: true},
-			expectedPaths: []string{"."},
-		},
-		{
-			name:          "combined flags",
-			args:          []string{"-Rat"},
-			expectedFlags: &Flags{R: true, a: true, t: true},
-			expectedPaths: []string{"."},
-		},
-		{
-			name:          "flags and paths",
-			args:          []string{"-l", "/tmp", "file.go"},
-			expectedFlags: &Flags{l: true},
-			expectedPaths: []string{"/tmp", "file.go"},
-		},
-		{
-			name:          "paths only",
-			args:          []string{"/tmp", "file.go"},
-			expectedFlags: &Flags{},
-			expectedPaths: []string{"/tmp", "file.go"},
-		},
-		{
-			name:          "end of options",
-			args:          []string{"-l", "--", "-a", "file.go"},
-			expectedFlags: &Flags{l: true},
-			expectedPaths: []string{"-a", "file.go"},
-		},
-		{
-			name:          "single dash operand",
-			args:          []string{"-l", "-"},
-			expectedFlags: &Flags{l: true},
-			expectedPaths: []string{"-"},
-		},
+func requireEqualOut(t *testing.T, got, want string) {
+	t.Helper()
+	if got == want {
+		return
+	}
+	var diffLines []string
+	gotScanner := bufio.NewScanner(strings.NewReader(got))
+	wantScanner := bufio.NewScanner(strings.NewReader(want))
+	lineNum := 1
+	for {
+		gotOk := gotScanner.Scan()
+		wantOk := wantScanner.Scan()
+		if !gotOk && !wantOk {
+			break
+		}
+		gotLine := ""
+		wantLine := ""
+		if gotOk {
+			gotLine = gotScanner.Text()
+		}
+		if wantOk {
+			wantLine = wantScanner.Text()
+		}
+		if gotLine != wantLine {
+			diffLines = append(diffLines, fmt.Sprintf("%d: got=%q want=%q", lineNum, gotLine, wantLine))
+		}
+		lineNum++
+	}
+	if err := gotScanner.Err(); err != nil {
+		diffLines = append(diffLines, fmt.Sprintf("got scan err: %v", err))
+	}
+	if err := wantScanner.Err(); err != nil {
+		diffLines = append(diffLines, fmt.Sprintf("want scan err: %v", err))
+	}
+	if len(diffLines) == 0 {
+		diffLines = append(diffLines, "output differs")
+	}
+	t.Fatalf("output mismatch:\n%s", strings.Join(diffLines, "\n"))
+}
+
+func Test_NoArgs_matches_order(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, "b_dir"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(tmp, "a_dir"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "b_file"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "a_file"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			flags, paths := parseArgs(tc.args)
-
-			if !reflect.DeepEqual(flags, tc.expectedFlags) {
-				t.Errorf("Flags mismatch: got %+v, want %+v", flags, tc.expectedFlags)
-			}
-			if !reflect.DeepEqual(paths, tc.expectedPaths) {
-				t.Errorf("Paths mismatch: got %v, want %v", paths, tc.expectedPaths)
-			}
-		})
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
 	}
+	defer func() {
+		_ = os.Chdir(cwd)
+	}()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	got, _ := runOur(t)
+	want, _ := runLs()
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_AFlag_all_entries(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, "b_dir"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(tmp, ".hidden_dir"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "b_file"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".hidden_file"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(cwd)
+	}()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	got, _ := runOur(t, "-a")
+	want, _ := runLs("-a")
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_Long_File_equals_ls(t *testing.T) {
+	tmp := t.TempDir()
+	filePath := filepath.Join(tmp, "file.txt")
+	if err := os.WriteFile(filePath, []byte("data"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	got, _ := runOur(t, "-l", filePath)
+	want, _ := runLs("-l", filePath)
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_Long_Dir_equals_ls(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		".hidden": 0,
+		"a":       0,
+		"b":       0,
+	}
+	mkTree(t, tmp, files)
+
+	got, _ := runOur(t, "-l", tmp)
+	want, _ := runLs("-l", tmp)
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_Recursive_R_basic(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a":       0,
+		"d1/b":    0,
+		"d1/d2/c": 0,
+	}
+	mkTree(t, tmp, files)
+
+	got, _ := runOur(t, "-R", tmp)
+	want, _ := runLs("-R", tmp)
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_Sort_r_reverse_order(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a": 0,
+		"b": 0,
+		"c": 0,
+	}
+	mkTree(t, tmp, files)
+
+	got, _ := runOur(t, "-r", tmp)
+	want, _ := runLs("-r", tmp)
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_Sort_t_mtime_order(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"old": 1000,
+		"mid": 2000,
+		"new": 3000,
+	}
+	mkTree(t, tmp, files)
+
+	got, _ := runOur(t, "-t", tmp)
+	want, _ := runLs("-t", tmp)
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func TestSymlinkTrailingSlash(t *testing.T) {
+	tmp := t.TempDir()
+	rootDir := filepath.Join(tmp, "d1")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	filePath := filepath.Join(rootDir, "b")
+	if err := os.WriteFile(filePath, []byte("b"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	linkFile := filepath.Join(tmp, "link_file")
+	if err := os.Symlink(filePath, linkFile); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	linkDir := filepath.Join(tmp, "link_dir")
+	if err := os.Symlink(rootDir, linkDir); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+
+	linkFileSlash := linkFile + string(os.PathSeparator)
+	linkDirSlash := linkDir + string(os.PathSeparator)
+
+	gotAOut, gotAErr, gotACode, _ := runCmd("go", "run", ".", "-l", linkFileSlash)
+	wantAOut, wantAErr, wantACode, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", linkFileSlash)
+	gotA := stripExitStatus(normalize(gotAOut+gotAErr, tmp))
+	wantA := normalize(wantAOut+wantAErr, tmp)
+	requireEqualOut(t, gotA, wantA)
+	if gotACode == 0 || wantACode == 0 {
+		t.Fatalf("expected non-zero exit codes: got=%d want=%d", gotACode, wantACode)
+	}
+
+	gotBOut, gotBErr, gotBCode, _ := runCmd("go", "run", ".", linkDirSlash)
+	wantBOut, wantBErr, wantBCode, _ := runCmd("ls", "-1", "--color=never", "--indicator-style=none", linkDirSlash)
+	gotB := normalize(gotBOut+gotBErr, tmp)
+	wantB := normalize(wantBOut+wantBErr, tmp)
+	requireEqualOut(t, gotB, wantB)
+	if gotBCode != 0 || wantBCode != 0 {
+		t.Fatalf("unexpected error exit: got=%d want=%d", gotBCode, wantBCode)
+	}
+}
+
+func TestRecursiveOrderAndHeaders(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a":       0,
+		"d1/b":    0,
+		"d1/d2/c": 0,
+	}
+	mkTree(t, tmp, files)
+
+	got, gotCode := run("go", "run", ".", "-R", tmp)
+	want, wantCode := run("ls", "-1R", "--color=never", "--indicator-style=none", tmp)
+	if gotCode != 0 || wantCode != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", gotCode, wantCode)
+	}
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func TestSortByMTimeLtDir(t *testing.T) {
+	tmp := t.TempDir()
+	cTime := time.Date(2026, 1, 1, 1, 3, 5, 0, time.UTC).Unix()
+	aTime := time.Date(2026, 1, 1, 1, 2, 5, 0, time.UTC).Unix()
+	bTime := time.Date(2026, 1, 1, 1, 1, 5, 0, time.UTC).Unix()
+
+	touchWithMtime(filepath.Join(tmp, "c"), cTime)
+	touchWithMtime(filepath.Join(tmp, "a"), aTime)
+	touchWithMtime(filepath.Join(tmp, "b"), bTime)
+
+	got, gotCode := run("go", "run", ".", "-lt", tmp)
+	want, wantCode := run("ls", "-lt", "--color=never", "--indicator-style=none", tmp)
+	if gotCode != 0 || wantCode != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", gotCode, wantCode)
+	}
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func TestErr_NoSuchFileDir(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "no_such")
+
+	_, stderr, code, _ := runCmd("go", "run", ".", path)
+	_ = code
+	if !strings.Contains(normalize(stderr, tmp), "No such file or directory") {
+		t.Fatalf("expected No such file or directory, got: %q", normalize(stderr, tmp))
+	}
+}
+
+func TestErr_PermissionDenied_OnDir(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "deny")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer func() {
+		_ = os.Chmod(dir, 0o755)
+	}()
+
+	_, stderr, code, _ := runCmd("go", "run", ".", "-l", dir)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code")
+	}
+	if !strings.Contains(normalize(stderr, tmp), "Permission denied") {
+		t.Fatalf("expected Permission denied, got: %q", normalize(stderr, tmp))
+	}
+}
+
+func TestSortByTime_t_and_rt(t *testing.T) {
+	tmp := t.TempDir()
+	base := time.Unix(1700000000, 0)
+	touchWithMtime(filepath.Join(tmp, "f1"), base.Add(1*time.Minute).Unix())
+	touchWithMtime(filepath.Join(tmp, "f2"), base.Add(2*time.Minute).Unix())
+	touchWithMtime(filepath.Join(tmp, "f3"), base.Add(3*time.Minute).Unix())
+
+	sysOutT, _, sysCodeT, _ := runCmd("ls", "-t", "--color=never", "--indicator-style=none", tmp)
+	ourOutT, _, ourCodeT, _ := runCmd("go", "run", ".", "-t", tmp)
+	if sysCodeT != 0 || ourCodeT != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", ourCodeT, sysCodeT)
+	}
+	requireEqualOut(t, normalize(ourOutT, tmp), normalize(sysOutT, tmp))
+
+	sysOutRT, _, sysCodeRT, _ := runCmd("ls", "-rt", "--color=never", "--indicator-style=none", tmp)
+	ourOutRT, _, ourCodeRT, _ := runCmd("go", "run", ".", "-rt", tmp)
+	if sysCodeRT != 0 || ourCodeRT != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", ourCodeRT, sysCodeRT)
+	}
+	requireEqualOut(t, normalize(ourOutRT, tmp), normalize(sysOutRT, tmp))
+}
+
+func TestA_ShowsDotAndDotDot(t *testing.T) {
+	tmp := t.TempDir()
+
+	sysOut, _, sysCode, _ := runCmd("ls", "-a", "--color=never", "--indicator-style=none", tmp)
+	ourOut, _, ourCode, _ := runCmd("go", "run", ".", "-a", tmp)
+	if sysCode != 0 || ourCode != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", ourCode, sysCode)
+	}
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_lt_ordersByTime(t *testing.T) {
+	tmp := t.TempDir()
+	base := time.Unix(1700001000, 0)
+	touchWithMtime(filepath.Join(tmp, "g1"), base.Add(1*time.Minute).Unix())
+	touchWithMtime(filepath.Join(tmp, "g2"), base.Add(2*time.Minute).Unix())
+	touchWithMtime(filepath.Join(tmp, "g3"), base.Add(3*time.Minute).Unix())
+
+	sysOut, _, sysCode, _ := runCmd("ls", "-lt", "--color=never", "--indicator-style=none", tmp)
+	ourOut, _, ourCode, _ := runCmd("go", "run", ".", "-lt", tmp)
+	if sysCode != 0 || ourCode != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", ourCode, sysCode)
+	}
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func TestR_BasicTree(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a":      0,
+		"d1/b":   0,
+		"d1/d2/": 0,
+		"d3/d":   0,
+	}
+	mkTree(t, tmp, files)
+
+	sysOut, _, _, _ := runCmd("ls", "-R", "--color=never", "--indicator-style=none", tmp)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-R", tmp)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_lR_on_dir(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"dir/x": 0,
+		"dir/y": 0,
+	}
+	mkTree(t, tmp, files)
+
+	dirPath := filepath.Join(tmp, "dir")
+	sysOut, _, _, _ := runCmd("ls", "-lR", "--color=never", "--indicator-style=none", dirPath)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-lR", dirPath)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_R_MultiSlashHeader(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmp, "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := tmp + "///" + "sub" + "///"
+
+	sysOut, _, _, _ := runCmd("ls", "-lR", "--color=never", "--indicator-style=none", path)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-lR", path)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_MixedOperands_lt_combo(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"file":  0,
+		"dir/a": 0,
+		"dir/b": 0,
+	}
+	mkTree(t, tmp, files)
+	if err := os.WriteFile(filepath.Join(tmp, "file"), bytes.Repeat([]byte("x"), 1000), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	base := time.Unix(1700002000, 0)
+	_ = os.Chtimes(filepath.Join(tmp, "dir", "a"), base.Add(1*time.Minute), base.Add(1*time.Minute))
+	_ = os.Chtimes(filepath.Join(tmp, "dir", "b"), base.Add(2*time.Minute), base.Add(2*time.Minute))
+
+	filePath := filepath.Join(tmp, "file")
+	dirPath := filepath.Join(tmp, "dir")
+	sysOut, _, _, _ := runCmd("ls", "-lt", "--color=never", "--indicator-style=none", filePath, dirPath)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-lt", filePath, dirPath)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_La_on_dev(t *testing.T) {
+	sysOut, _, _, _ := runCmd("ls", "-la", "--color=never", "--indicator-style=none", "/dev")
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-la", "/dev")
+	requireEqualOut(t, sysOut, ourOut)
+}
+
+func Test_lRr_on_tree(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a":      0,
+		"d1/b":   0,
+		"d1/d2/": 0,
+		"d3/d":   0,
+	}
+	mkTree(t, tmp, files)
+
+	sysOut, _, _, _ := runCmd("ls", "-lRr", "--color=never", "--indicator-style=none", tmp)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-lRr", tmp)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_alRrt_equal_mtime(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"dir/.hidden": 0,
+		"dir/a":       0,
+		"dir/b":       0,
+		"dir/c":       0,
+	}
+	mkTree(t, tmp, files)
+	mtime := time.Unix(1700003000, 0)
+	for _, name := range []string{".hidden", "a", "b", "c"} {
+		_ = os.Chtimes(filepath.Join(tmp, "dir", name), mtime, mtime)
+	}
+
+	dirPath := filepath.Join(tmp, "dir")
+	sysOut, _, _, _ := runCmd("ls", "-alRrt", "--color=never", "--indicator-style=none", dirPath)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-alRrt", dirPath)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_l_dir_and_a_file_operand(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"dir/x": 0,
+		"dir/y": 0,
+		"file":  0,
+	}
+	mkTree(t, tmp, files)
+	if err := os.WriteFile(filepath.Join(tmp, "file"), bytes.Repeat([]byte("x"), 1000), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	dirPath := filepath.Join(tmp, "dir")
+	filePath := filepath.Join(tmp, "file")
+	sysOut, _, _, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", dirPath, "-a", filePath)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-l", dirPath, "-a", filePath)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_DashName_Operand(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"-":         0,
+		"dirminus/": 0,
+	}
+	mkTree(t, tmp, files)
+	if err := os.WriteFile(filepath.Join(tmp, "-"), bytes.Repeat([]byte("x"), 1000), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(cwd)
+	}()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	bin, cleanup := buildOurBin(t)
+	defer cleanup()
+
+	sysOutA, _, _, _ := runCmd("ls", "-l", "-")
+	ourOutA, _, _, _ := runCmd(bin, "-l", "-")
+	requireEqualOut(t, normalize(ourOutA, tmp), normalize(sysOutA, tmp))
+
+	dashPath := filepath.Join(tmp, "-")
+	sysOutB, _, _, _ := runCmd("ls", "-l", "--", dashPath)
+	ourOutB, _, _, _ := runCmd(bin, "-l", "--", dashPath)
+	requireEqualOut(t, normalize(ourOutB, tmp), normalize(sysOutB, tmp))
+}
+
+func Test_l_on_symlink_file_and_dir(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"f":     0,
+		"dir/a": 0,
+	}
+	mkTree(t, tmp, files)
+	fPath := filepath.Join(tmp, "f")
+	dirPath := filepath.Join(tmp, "dir")
+	syF := filepath.Join(tmp, "sy_f")
+	syD := filepath.Join(tmp, "sy_d")
+	if err := os.Symlink(fPath, syF); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	if err := os.Symlink(dirPath, syD); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+
+	sysOut1, _, _, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", syF)
+	ourOut1, _, _, _ := runCmd("go", "run", ".", "-l", syF)
+	requireEqualOut(t, normalize(ourOut1, tmp), normalize(sysOut1, tmp))
+
+	sysOut2, _, _, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", syF+string(os.PathSeparator))
+	ourOut2, _, _, _ := runCmd("go", "run", ".", "-l", syF+string(os.PathSeparator))
+	requireEqualOut(t, normalize(ourOut2, tmp), normalize(sysOut2, tmp))
+
+	sysOut3, _, _, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", syD)
+	ourOut3, _, _, _ := runCmd("go", "run", ".", "-l", syD)
+	requireEqualOut(t, normalize(ourOut3, tmp), normalize(sysOut3, tmp))
+
+	sysOut4, _, _, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", syD+string(os.PathSeparator))
+	ourOut4, _, _, _ := runCmd("go", "run", ".", "-l", syD+string(os.PathSeparator))
+	requireEqualOut(t, normalize(ourOut4, tmp), normalize(sysOut4, tmp))
+}
+
+func Test_R_with_mixed_operands(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a":      0,
+		"d1/b":   0,
+		"d1/d2/": 0,
+		"d3/d":   0,
+		"e":      0,
+	}
+	mkTree(t, tmp, files)
+
+	fileE := filepath.Join(tmp, "e")
+	dirD := tmp
+	dirD1 := filepath.Join(tmp, "d1")
+
+	sysOut, _, _, _ := runCmd("ls", "-R", "--color=never", "--indicator-style=none", fileE, dirD, dirD1)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-R", fileE, dirD, dirD1)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_t_sorting_single_dir(t *testing.T) {
+	tmp := t.TempDir()
+	touchWithMtime(filepath.Join(tmp, "a"), 1000)
+	touchWithMtime(filepath.Join(tmp, "b"), 2000)
+	touchWithMtime(filepath.Join(tmp, "c"), 3000)
+
+	sysOut, _, _, _ := runCmd("ls", "-t", "--color=never", "--indicator-style=none", tmp)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-t", tmp)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_r_reverse_default(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"a": 0,
+		"b": 0,
+		"c": 0,
+	}
+	mkTree(t, tmp, files)
+
+	sysOut, _, _, _ := runCmd("ls", "-r", "--color=never", "--indicator-style=none", tmp)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-r", tmp)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_LA_combo_small(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"dir/.hidden": 0,
+		"dir/a":       0,
+		"dir/b":       0,
+	}
+	mkTree(t, tmp, files)
+
+	dirPath := filepath.Join(tmp, "dir")
+	sysOut, _, _, _ := runCmd("ls", "-la", "--color=never", "--indicator-style=none", dirPath)
+	ourOut, _, _, _ := runCmd("go", "run", ".", "-la", dirPath)
+	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
+}
+
+func Test_PermissionDenied_message(t *testing.T) {
+	tmp := t.TempDir()
+	deny := filepath.Join(tmp, "deny")
+	if err := os.MkdirAll(deny, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(deny, 0o000); err != nil {
+		t.Skip("chmod not supported")
+	}
+	defer func() {
+		_ = os.Chmod(deny, 0o755)
+	}()
+	if _, err := os.ReadDir(deny); err == nil {
+		t.Skip("chmod ineffective")
+	}
+
+	_, sysErr, _, _ := runCmd("ls", "-l", "--color=never", "--indicator-style=none", deny)
+	_, ourErr, _, _ := runCmd("go", "run", ".", "-l", deny)
+	requireEqualOut(t, normalize(stripExitStatus(ourErr), tmp), normalize(sysErr, tmp))
+}
+
+func TestRecursiveReverseLong_onTree(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"tfile":     0,
+		"a/afile":   0,
+		"a/b/cfile": 0,
+		"z/zfile":   0,
+	}
+	mkTree(t, tmp, files)
+
+	got, gotCode := run("go", "run", ".", "-lRr", tmp)
+	want, wantCode := run("ls", "-lRr", "--color=never", "--indicator-style=none", tmp)
+	if gotCode != 0 || wantCode != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", gotCode, wantCode)
+	}
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func TestMixedOperands_LThenA_FileAndDir(t *testing.T) {
+	tmp := t.TempDir()
+	files := map[string]int64{
+		"dir/afile":   0,
+		"dir/.hidden": 0,
+		"file":        0,
+	}
+	mkTree(t, tmp, files)
+
+	dirPath := filepath.Join(tmp, "dir")
+	filePath := filepath.Join(tmp, "file")
+	if err := os.WriteFile(filePath, bytes.Repeat([]byte("x"), 1000), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	got, gotCode := run("go", "run", ".", "-l", dirPath, "-a", filePath)
+	want, wantCode := run("ls", "-l", "--color=never", "--indicator-style=none", dirPath, "-a", filePath)
+	if gotCode != 0 || wantCode != 0 {
+		t.Fatalf("unexpected exit codes: got=%d want=%d", gotCode, wantCode)
+	}
+	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }

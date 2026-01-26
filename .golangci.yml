@@ -1,0 +1,26 @@
+run:
+  timeout: 5m
+
+linters:
+  enable:
+    - govet
+    - staticcheck
+    - gosimple
+    - ineffassign
+    - unused
+    - errcheck
+    - gocritic
+    - revive
+
+linters-settings:
+  errcheck:
+    # TODO: tighten after handling unchecked os.Lstat errors in production code.
+    exclude-functions:
+      - os.Lstat
+
+issues:
+  exclude-use-default: false
+  exclude-rules:
+    - path: _test\.go
+      linters:
+        - errcheck

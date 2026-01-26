@@ -261,23 +261,37 @@ func isPermissionError(err error) bool {
 func listEntries(path string, flags *Flags) bool {
 	dir, err := os.Open(path)
 	if err != nil {
-		if isPermissionError(err) {
+		switch {
+		case isPermissionError(err):
 			fmt.Fprintf(os.Stderr, "my-ls: cannot open directory '%s': Permission denied\n", path)
 			return true
+		case errors.Is(err, fs.ErrNotExist):
+			fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+			return false
+		default:
+			fmt.Fprintf(os.Stderr, "my-ls: %v\n", err)
+			return false
 		}
-		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
-		return false
 	}
-	defer dir.Close()
+	defer func() {
+		if cerr := dir.Close(); cerr != nil {
+			fmt.Fprintf(os.Stderr, "my-ls: failed to close %s: %v\n", path, cerr)
+		}
+	}()
 
 	files, err := dir.ReadDir(-1)
 	if err != nil {
-		if isPermissionError(err) {
+		switch {
+		case isPermissionError(err):
 			fmt.Fprintf(os.Stderr, "my-ls: cannot open directory '%s': Permission denied\n", path)
 			return true
+		case errors.Is(err, fs.ErrNotExist):
+			fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+			return false
+		default:
+			fmt.Fprintf(os.Stderr, "my-ls: %v\n", err)
+			return false
 		}
-		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
-		return false
 	}
 
 	type fileEntry struct {
@@ -346,12 +360,12 @@ func listEntries(path string, flags *Flags) bool {
 			details := getPlatformDetails(e.info)
 			totalBlocks += details.blocks
 		}
-	// The block size for the "total" line can vary.
-	// On Linux, it's typically 1024-byte blocks, while stat.Blocks is 512-byte.
-	// On other systems, it might be different. This heuristic is for Linux.
-	fmt.Printf("total %d\n", totalBlocks/2)
+		// The block size for the "total" line can vary.
+		// On Linux, it's typically 1024-byte blocks, while stat.Blocks is 512-byte.
+		// On other systems, it might be different. This heuristic is for Linux.
+		fmt.Printf("total %d\n", totalBlocks/2)
 		if len(entries) > 0 {
-		printLongListing(listingInfos, listingNames, path)
+			printLongListing(listingInfos, listingNames, path)
 		}
 	}
 
@@ -386,13 +400,14 @@ func main() {
 	for _, path := range paths {
 		info, err := os.Lstat(path)
 		if err != nil {
-			if isPermissionError(err) {
+			switch {
+			case isPermissionError(err):
 				permissionPaths = append(permissionPaths, path)
 				hadPermissionError = true
-			} else if strings.HasSuffix(path, "/") && errors.Is(err, syscall.ENOTDIR) {
+			case strings.HasSuffix(path, "/") && errors.Is(err, syscall.ENOTDIR):
 				notDirPaths = append(notDirPaths, path)
 				hadNotDirError = true
-			} else {
+			default:
 				invalidPaths = append(invalidPaths, path)
 			}
 			continue

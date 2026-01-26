@@ -3,7 +3,6 @@
 package main
 
 import (
-	"fmt"
 	"io/fs"
 	"syscall"
 )
@@ -14,14 +13,6 @@ func devMajor(rdev uint64) int {
 
 func devMinor(rdev uint64) int {
 	return int((rdev & 0xff) | ((rdev >> 12) & 0xffffff00))
-}
-
-func deviceNumbers(info fs.FileInfo) (string, bool) {
-	major, minor, ok := deviceMajorMinor(info)
-	if !ok {
-		return "", false
-	}
-	return fmt.Sprintf("%d, %d", major, minor), true
 }
 
 func deviceMajorMinor(info fs.FileInfo) (int, int, bool) {
