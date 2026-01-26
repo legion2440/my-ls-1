@@ -120,6 +120,7 @@ CI использует `golangci-lint` (см. `.golangci.yml`). Рекомен�
 
 ## 🗂️ Структура проекта
 
+```text
 my-ls-1/
 ├─ .github/
 │   └─ workflows/
@@ -137,6 +138,7 @@ my-ls-1/
 ├─ device_other.go          # заглушки для не-Unix платформ
 ├─ doc.go                   # краткое описание пакета
 └─ README.md
+```
 
 ---
 
