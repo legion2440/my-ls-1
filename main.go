@@ -212,6 +212,16 @@ func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
 	}
 }
 
+type syntheticDirEntry struct {
+	name string
+	info fs.FileInfo
+}
+
+func (e syntheticDirEntry) Name() string               { return e.name }
+func (e syntheticDirEntry) IsDir() bool                { return e.info.IsDir() }
+func (e syntheticDirEntry) Type() fs.FileMode          { return e.info.Mode().Type() }
+func (e syntheticDirEntry) Info() (fs.FileInfo, error) { return e.info, nil }
+
 // listEntries читает директорию, сортирует ее содержимое в соответствии с активными флагами,
 // а затем выводит его. Вызывает себя рекурсивно, если установлен флаг -R.
 func listEntries(path string, flags *Flags) {
@@ -237,6 +247,23 @@ func listEntries(path string, flags *Flags) {
 			continue
 		}
 		entries = append(entries, fileEntry{entry: file, info: info})
+	}
+
+	if flags.a {
+		dotInfo, err := os.Lstat(path + "/.")
+		if err == nil {
+			entries = append(entries, fileEntry{
+				entry: syntheticDirEntry{name: ".", info: dotInfo},
+				info:  dotInfo,
+			})
+		}
+		dotDotInfo, err := os.Lstat(path + "/..")
+		if err == nil {
+			entries = append(entries, fileEntry{
+				entry: syntheticDirEntry{name: "..", info: dotDotInfo},
+				info:  dotDotInfo,
+			})
+		}
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -267,8 +294,8 @@ func listEntries(path string, flags *Flags) {
 		for _, e := range entries {
 			listingInfos = append(listingInfos, e.info)
 			listingNames = append(listingNames, e.entry.Name())
-		details := getPlatformDetails(e.info)
-		totalBlocks += details.blocks
+			details := getPlatformDetails(e.info)
+			totalBlocks += details.blocks
 		}
 	// The block size for the "total" line can vary.
 	// On Linux, it's typically 1024-byte blocks, while stat.Blocks is 512-byte.

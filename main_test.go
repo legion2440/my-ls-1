@@ -74,7 +74,7 @@ func TestListEntries(t *testing.T) {
 			name:        "-a flag",
 			flags:       &Flags{a: true},
 			path:        "test_temp",
-			expectedOut: ".hidden\na_file.txt\nsub\nz_file.txt\n",
+			expectedOut: ".\n..\n.hidden\na_file.txt\nsub\nz_file.txt\n",
 		},
 		{
 			name:        "-r flag",
