@@ -231,11 +231,30 @@ func (e syntheticDirEntry) Info() (fs.FileInfo, error) { return e.info, nil }
 
 // listEntries читает директорию, сортирует ее содержимое в соответствии с активными флагами,
 // а затем выводит его. Вызывает себя рекурсивно, если установлен флаг -R.
-func listEntries(path string, flags *Flags) {
-	files, err := os.ReadDir(path)
+func isPermissionError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
+}
+
+func listEntries(path string, flags *Flags) bool {
+	dir, err := os.Open(path)
 	if err != nil {
+		if isPermissionError(err) {
+			fmt.Fprintf(os.Stderr, "my-ls: cannot open directory '%s': Permission denied\n", path)
+			return true
+		}
 		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
-		return
+		return false
+	}
+	defer dir.Close()
+
+	files, err := dir.ReadDir(-1)
+	if err != nil {
+		if isPermissionError(err) {
+			fmt.Fprintf(os.Stderr, "my-ls: cannot open directory '%s': Permission denied\n", path)
+			return true
+		}
+		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
+		return false
 	}
 
 	type fileEntry struct {
@@ -313,15 +332,19 @@ func listEntries(path string, flags *Flags) {
 		}
 	}
 
+	hadPermissionError := false
 	if flags.R {
 		for _, e := range entries {
 			if e.info.IsDir() && e.entry.Name() != "." && e.entry.Name() != ".." {
 				newPath := strings.TrimRight(path, "/") + "/" + e.entry.Name()
 				fmt.Printf("\n%s:\n", newPath)
-				listEntries(newPath, flags)
+				if listEntries(newPath, flags) {
+					hadPermissionError = true
+				}
 			}
 		}
 	}
+	return hadPermissionError
 }
 
 // main является точкой входа в программу. Она организует парсинг аргументов,
@@ -334,6 +357,7 @@ func main() {
 	var invalidPaths []string
 	var notDirPaths []string
 	hadNotDirError := false
+	hadPermissionError := false
 
 	for _, path := range paths {
 		info, err := os.Lstat(path)
@@ -419,13 +443,15 @@ func main() {
 		if len(fileArgs)+len(dirArgs) > 1 || flags.R {
 			fmt.Printf("%s:\n", dir)
 		}
-		listEntries(dir, flags)
+		if listEntries(dir, flags) {
+			hadPermissionError = true
+		}
 		if i < len(dirArgs)-1 {
 			fmt.Println()
 		}
 	}
 
-	if hadNotDirError {
+	if hadNotDirError || hadPermissionError {
 		os.Exit(1)
 	}
 }

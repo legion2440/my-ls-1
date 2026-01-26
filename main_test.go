@@ -105,7 +105,7 @@ func TestListEntries(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			output := captureOutput(func() {
-				listEntries(tc.path, tc.flags)
+				_ = listEntries(tc.path, tc.flags)
 			})
 			// Normalize line endings for comparison
 			normalizedOut := strings.ReplaceAll(output, "\r\n", "\n")
