@@ -17,12 +17,20 @@ func devMinor(rdev uint64) int {
 }
 
 func deviceNumbers(info fs.FileInfo) (string, bool) {
-	if info.Mode()&fs.ModeDevice == 0 {
-		return "", false
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	major, minor, ok := deviceMajorMinor(info)
 	if !ok {
 		return "", false
 	}
-	return fmt.Sprintf("%d, %d", devMajor(uint64(stat.Rdev)), devMinor(uint64(stat.Rdev))), true
+	return fmt.Sprintf("%d, %d", major, minor), true
+}
+
+func deviceMajorMinor(info fs.FileInfo) (int, int, bool) {
+	if info.Mode()&fs.ModeDevice == 0 {
+		return 0, 0, false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return devMajor(uint64(stat.Rdev)), devMinor(uint64(stat.Rdev)), true
 }

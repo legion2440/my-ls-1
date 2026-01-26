@@ -163,9 +163,12 @@ func formatTime(t time.Time) string {
 // ширину колонок для выравнивания и выводит подробный, отформатированный список.
 func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
 	maxLinks := 0
-	maxSize := 0
+	sizeWidth := 0
+	majWidth := 0
+	minWidth := 0
 	maxOwner := 0
 	maxGroup := 0
+	hasDevice := false
 
 	detailsList := make([]platformDetails, len(entries))
 	for i, info := range entries {
@@ -177,9 +180,21 @@ func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
 			maxLinks = len(linksStr)
 		}
 
-		sizeStr := strconv.FormatInt(info.Size(), 10)
-		if len(sizeStr) > maxSize {
-			maxSize = len(sizeStr)
+		if major, minor, ok := deviceMajorMinor(info); ok {
+			hasDevice = true
+			majorStr := strconv.Itoa(major)
+			if len(majorStr) > majWidth {
+				majWidth = len(majorStr)
+			}
+			minorStr := strconv.Itoa(minor)
+			if len(minorStr) > minWidth {
+				minWidth = len(minorStr)
+			}
+		} else {
+			sizeStr := strconv.FormatInt(info.Size(), 10)
+			if len(sizeStr) > sizeWidth {
+				sizeWidth = len(sizeStr)
+			}
 		}
 
 		if len(details.owner) > maxOwner {
@@ -191,21 +206,25 @@ func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
 		}
 	}
 
+	sizeColWidth := sizeWidth
+	if hasDevice {
+		sizeColWidth = majWidth + 2 + minWidth
+	}
+
 	for i, info := range entries {
 		details := detailsList[i]
 
 		fmt.Printf("%s ", formatPermissions(info.Mode()))
-		linksStr := strconv.FormatUint(details.nlink, 10)
-		fmt.Printf("%*s ", maxLinks, linksStr)
+		fmt.Printf("%*d ", maxLinks, details.nlink)
 
 		fmt.Printf("%-*s ", maxOwner, details.owner)
 		fmt.Printf("%-*s ", maxGroup, details.group)
 
-		sizeOut := strconv.FormatInt(info.Size(), 10)
-		if devStr, ok := deviceNumbers(info); ok {
-			sizeOut = devStr
+		if major, minor, ok := deviceMajorMinor(info); ok {
+			fmt.Printf("%*d, %*d ", majWidth, major, minWidth, minor)
+		} else {
+			fmt.Printf("%*d ", sizeColWidth, info.Size())
 		}
-		fmt.Printf("%*s ", maxSize, sizeOut)
 		fmt.Printf("%s ", formatTime(info.ModTime()))
 		fmt.Print(names[i])
 
