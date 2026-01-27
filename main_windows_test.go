@@ -84,6 +84,15 @@ func splitLines(s string) []string {
 	return out
 }
 
+func containsLine(lines []string, value string) bool {
+	for _, line := range lines {
+		if line == value {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWindows_NoArgs_ListsSorted(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tmp, "d"), 0o755); err != nil {
@@ -263,5 +272,49 @@ func TestWindows_BadPath_PrintsError(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "my-ls: cannot access") {
 		t.Fatalf("expected stderr to contain cannot access; got=%q", errOut)
+	}
+}
+
+func TestWindows_ClassifyFlag_Suffixes(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, "d"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "a"), []byte(""), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	execName := "x.exe"
+	execPath := filepath.Join(tmp, execName)
+	if err := os.WriteFile(execPath, []byte(""), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	symlinkCreated := true
+	if err := os.Symlink(filepath.Join(tmp, "a"), filepath.Join(tmp, "l")); err != nil {
+		symlinkCreated = false
+	}
+
+	outNoFlag, _, _ := runOur(t, tmp)
+	linesNoFlag := splitLines(outNoFlag)
+	if containsLine(linesNoFlag, "d/") {
+		t.Fatalf("unexpected dir suffix without -F: %v", linesNoFlag)
+	}
+	if containsLine(linesNoFlag, execName+"*") {
+		t.Fatalf("unexpected exec suffix without -F: %v", linesNoFlag)
+	}
+	if symlinkCreated && containsLine(linesNoFlag, "l@") {
+		t.Fatalf("unexpected symlink suffix without -F: %v", linesNoFlag)
+	}
+
+	out, _, _ := runOur(t, "-F", tmp)
+	lines := splitLines(out)
+	if !containsLine(lines, "d/") {
+		t.Fatalf("expected dir suffix with -F: %v", lines)
+	}
+	if !containsLine(lines, execName+"*") {
+		t.Fatalf("expected exec suffix with -F: %v", lines)
+	}
+	if symlinkCreated && !containsLine(lines, "l@") {
+		t.Fatalf("expected symlink suffix with -F: %v", lines)
 	}
 }

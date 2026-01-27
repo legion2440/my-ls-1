@@ -173,6 +173,27 @@ func stripExitStatus(s string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+func splitLines(s string) []string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	var out []string
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func containsLine(lines []string, value string) bool {
+	for _, line := range lines {
+		if line == value {
+			return true
+		}
+	}
+	return false
+}
+
 func touchWithMtime(path string, sec int64) {
 	_ = os.WriteFile(path, []byte(""), 0o644)
 	ts := time.Unix(sec, 0)
@@ -915,4 +936,57 @@ func TestMixedOperands_LThenA_FileAndDir(t *testing.T) {
 		t.Fatalf("unexpected exit codes: got=%d want=%d", gotCode, wantCode)
 	}
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
+}
+
+func Test_ClassifyFlag_Suffixes(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, "d"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "a"), []byte(""), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	execName := "x"
+	execPath := filepath.Join(tmp, execName)
+	if err := os.WriteFile(execPath, []byte(""), 0o755); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := os.Chmod(execPath, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	symlinkCreated := true
+	if err := os.Symlink(filepath.Join(tmp, "a"), filepath.Join(tmp, "l")); err != nil {
+		symlinkCreated = false
+	}
+
+	outNoFlag, code := runOur(t, tmp)
+	if code != 0 {
+		t.Fatalf("unexpected exit code: %d", code)
+	}
+	linesNoFlag := splitLines(outNoFlag)
+	if containsLine(linesNoFlag, "d/") {
+		t.Fatalf("unexpected dir suffix without -F: %v", linesNoFlag)
+	}
+	if containsLine(linesNoFlag, execName+"*") {
+		t.Fatalf("unexpected exec suffix without -F: %v", linesNoFlag)
+	}
+	if symlinkCreated && containsLine(linesNoFlag, "l@") {
+		t.Fatalf("unexpected symlink suffix without -F: %v", linesNoFlag)
+	}
+
+	out, code := runOur(t, "-F", tmp)
+	if code != 0 {
+		t.Fatalf("unexpected exit code: %d", code)
+	}
+	lines := splitLines(out)
+	if !containsLine(lines, "d/") {
+		t.Fatalf("expected dir suffix with -F: %v", lines)
+	}
+	if !containsLine(lines, execName+"*") {
+		t.Fatalf("expected exec suffix with -F: %v", lines)
+	}
+	if symlinkCreated && !containsLine(lines, "l@") {
+		t.Fatalf("expected symlink suffix with -F: %v", lines)
+	}
 }

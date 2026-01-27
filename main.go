@@ -20,6 +20,7 @@ type Flags struct {
 	t bool // -t: сортировка по времени изменения
 
 	colorWhen ColorWhen
+	classify  bool
 }
 
 type ColorWhen int
@@ -40,6 +41,10 @@ func parseArgs(args []string) (*Flags, []string) {
 	for _, arg := range args {
 		if !afterDashDash && arg == "--" {
 			afterDashDash = true
+			continue
+		}
+		if !afterDashDash && arg == "--classify" {
+			flags.classify = true
 			continue
 		}
 		if !afterDashDash && strings.HasPrefix(arg, "--color") {
@@ -76,6 +81,8 @@ func parseArgs(args []string) (*Flags, []string) {
 					flags.r = true
 				case 't':
 					flags.t = true
+				case 'F':
+					flags.classify = true
 				default:
 					fmt.Printf("my-ls: invalid option -- '%c'\n", char)
 					os.Exit(1)
@@ -191,7 +198,7 @@ func formatTime(t time.Time) string {
 
 // printLongListing отвечает за логику вывода для флага -l. Она вычисляет
 // ширину колонок для выравнивания и выводит подробный, отформатированный список.
-func printLongListing(entries []fs.FileInfo, names []string, kinds []string, basePath string, colorOn bool, colorCodes map[string]string) {
+func printLongListing(entries []fs.FileInfo, names []string, rawNames []string, kinds []string, basePath string, colorOn bool, colorCodes map[string]string) {
 	maxLinks := 0
 	sizeWidth := 0
 	majWidth := 0
@@ -264,9 +271,20 @@ func printLongListing(entries []fs.FileInfo, names []string, kinds []string, bas
 		fmt.Print(displayName)
 
 		if info.Mode()&fs.ModeSymlink != 0 {
-			linkPath := names[i]
+			rawName := ""
+			if i < len(rawNames) {
+				rawName = rawNames[i]
+			}
+			linkPath := rawName
+			if linkPath == "" {
+				linkPath = names[i]
+			}
 			if basePath != "" {
-				linkPath = basePath + "/" + names[i]
+				if rawName != "" {
+					linkPath = basePath + "/" + rawName
+				} else {
+					linkPath = basePath + "/" + names[i]
+				}
 			}
 			linkTarget, err := os.Readlink(linkPath)
 			if err == nil {
@@ -419,17 +437,29 @@ func listEntries(path string, flags *Flags) bool {
 
 	if !flags.l {
 		for _, e := range entries {
+			name := e.entry.Name()
+			displayName := name
+			if flags.classify {
+				displayName += classifySuffix(name, e.info)
+			}
 			kind := entryKind(e.entry, e.info)
-			fmt.Println(colorizePathName(e.entry.Name(), kind, colorOn, colorCodes))
+			fmt.Println(colorizePathName(displayName, kind, colorOn, colorCodes))
 		}
 	} else {
 		var totalBlocks int64
 		var listingInfos []fs.FileInfo
 		var listingNames []string
+		var listingRawNames []string
 		var listingKinds []string
 		for _, e := range entries {
+			name := e.entry.Name()
+			displayName := name
+			if flags.classify {
+				displayName += classifySuffix(name, e.info)
+			}
 			listingInfos = append(listingInfos, e.info)
-			listingNames = append(listingNames, e.entry.Name())
+			listingNames = append(listingNames, displayName)
+			listingRawNames = append(listingRawNames, name)
 			listingKinds = append(listingKinds, entryKind(e.entry, e.info))
 			details := getPlatformDetails(e.info)
 			totalBlocks += details.blocks
@@ -439,7 +469,7 @@ func listEntries(path string, flags *Flags) bool {
 		// On other systems, it might be different. This heuristic is for Linux.
 		fmt.Printf("total %d\n", totalBlocks/2)
 		if len(entries) > 0 {
-			printLongListing(listingInfos, listingNames, listingKinds, path, colorOn, colorCodes)
+			printLongListing(listingInfos, listingNames, listingRawNames, listingKinds, path, colorOn, colorCodes)
 		}
 	}
 
@@ -554,17 +584,29 @@ func main() {
 		if flags.l {
 			var fileInfos []fs.FileInfo
 			var fileKinds []string
+			var fileNames []string
+			var fileRawNames []string
 			for _, name := range fileArgs {
 				info, _ := os.Lstat(name)
+				displayName := name
+				if flags.classify {
+					displayName += classifySuffix(name, info)
+				}
 				fileInfos = append(fileInfos, info)
 				fileKinds = append(fileKinds, infoKind(name, info))
+				fileNames = append(fileNames, displayName)
+				fileRawNames = append(fileRawNames, name)
 			}
-			printLongListing(fileInfos, fileArgs, fileKinds, "", colorOn, colorCodes)
+			printLongListing(fileInfos, fileNames, fileRawNames, fileKinds, "", colorOn, colorCodes)
 		} else {
 			for _, name := range fileArgs {
 				info, _ := os.Lstat(name)
+				displayName := name
+				if flags.classify {
+					displayName += classifySuffix(name, info)
+				}
 				kind := infoKind(name, info)
-				fmt.Println(colorizePathName(name, kind, colorOn, colorCodes))
+				fmt.Println(colorizePathName(displayName, kind, colorOn, colorCodes))
 			}
 		}
 	}
