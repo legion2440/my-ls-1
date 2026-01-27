@@ -18,7 +18,17 @@ type Flags struct {
 	a bool // -a: включать скрытые файлы
 	r bool // -r: обратный порядок сортировки
 	t bool // -t: сортировка по времени изменения
+
+	colorWhen ColorWhen
 }
+
+type ColorWhen int
+
+const (
+	ColorNone ColorWhen = iota
+	ColorAuto
+	ColorAlways
+)
 
 // parseArgs обрабатывает аргументы командной строки и возвращает разобранные флаги
 // и срез путей.
@@ -31,6 +41,27 @@ func parseArgs(args []string) (*Flags, []string) {
 		if !afterDashDash && arg == "--" {
 			afterDashDash = true
 			continue
+		}
+		if !afterDashDash && strings.HasPrefix(arg, "--color") {
+			if arg == "--color" {
+				flags.colorWhen = ColorAlways
+				continue
+			}
+			if strings.HasPrefix(arg, "--color=") {
+				value := strings.TrimPrefix(arg, "--color=")
+				switch value {
+				case "none":
+					flags.colorWhen = ColorNone
+				case "auto":
+					flags.colorWhen = ColorAuto
+				case "always":
+					flags.colorWhen = ColorAlways
+				default:
+					fmt.Fprintf(os.Stderr, "my-ls: invalid --color value '%s'\n", value)
+					os.Exit(1)
+				}
+				continue
+			}
 		}
 		if !afterDashDash && len(arg) > 1 && arg[0] == '-' {
 			for _, char := range arg[1:] {
@@ -160,7 +191,7 @@ func formatTime(t time.Time) string {
 
 // printLongListing отвечает за логику вывода для флага -l. Она вычисляет
 // ширину колонок для выравнивания и выводит подробный, отформатированный список.
-func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
+func printLongListing(entries []fs.FileInfo, names []string, kinds []string, basePath string, colorOn bool, colorCodes map[string]string) {
 	maxLinks := 0
 	sizeWidth := 0
 	majWidth := 0
@@ -225,7 +256,12 @@ func printLongListing(entries []fs.FileInfo, names []string, basePath string) {
 			fmt.Printf("%*d ", sizeColWidth, info.Size())
 		}
 		fmt.Printf("%s ", formatTime(info.ModTime()))
-		fmt.Print(names[i])
+		kind := ""
+		if i < len(kinds) {
+			kind = kinds[i]
+		}
+		displayName := colorizePathName(names[i], kind, colorOn, colorCodes)
+		fmt.Print(displayName)
 
 		if info.Mode()&fs.ModeSymlink != 0 {
 			linkPath := names[i]
@@ -297,6 +333,9 @@ func listEntries(path string, flags *Flags) bool {
 		entry os.DirEntry
 		info  fs.FileInfo
 	}
+
+	colorOn := colorEnabled(flags.colorWhen)
+	colorCodes := parseLSColors()
 
 	var entries []fileEntry
 	for _, file := range files {
@@ -380,15 +419,18 @@ func listEntries(path string, flags *Flags) bool {
 
 	if !flags.l {
 		for _, e := range entries {
-			fmt.Println(e.entry.Name())
+			kind := entryKind(e.entry, e.info)
+			fmt.Println(colorizePathName(e.entry.Name(), kind, colorOn, colorCodes))
 		}
 	} else {
 		var totalBlocks int64
 		var listingInfos []fs.FileInfo
 		var listingNames []string
+		var listingKinds []string
 		for _, e := range entries {
 			listingInfos = append(listingInfos, e.info)
 			listingNames = append(listingNames, e.entry.Name())
+			listingKinds = append(listingKinds, entryKind(e.entry, e.info))
 			details := getPlatformDetails(e.info)
 			totalBlocks += details.blocks
 		}
@@ -397,7 +439,7 @@ func listEntries(path string, flags *Flags) bool {
 		// On other systems, it might be different. This heuristic is for Linux.
 		fmt.Printf("total %d\n", totalBlocks/2)
 		if len(entries) > 0 {
-			printLongListing(listingInfos, listingNames, path)
+			printLongListing(listingInfos, listingNames, listingKinds, path, colorOn, colorCodes)
 		}
 	}
 
@@ -507,16 +549,22 @@ func main() {
 	sortStrings(dirArgs)
 
 	if len(fileArgs) > 0 {
+		colorOn := colorEnabled(flags.colorWhen)
+		colorCodes := parseLSColors()
 		if flags.l {
 			var fileInfos []fs.FileInfo
+			var fileKinds []string
 			for _, name := range fileArgs {
 				info, _ := os.Lstat(name)
 				fileInfos = append(fileInfos, info)
+				fileKinds = append(fileKinds, infoKind(name, info))
 			}
-			printLongListing(fileInfos, fileArgs, "")
+			printLongListing(fileInfos, fileArgs, fileKinds, "", colorOn, colorCodes)
 		} else {
 			for _, name := range fileArgs {
-				fmt.Println(name)
+				info, _ := os.Lstat(name)
+				kind := infoKind(name, info)
+				fmt.Println(colorizePathName(name, kind, colorOn, colorCodes))
 			}
 		}
 	}
