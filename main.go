@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -329,22 +328,55 @@ func listEntries(path string, flags *Flags) bool {
 		}
 	}
 
-	sort.Slice(entries, func(i, j int) bool {
-		var result bool
-		if flags.t {
-			if entries[i].info.ModTime().Equal(entries[j].info.ModTime()) {
-				result = entries[i].entry.Name() < entries[j].entry.Name()
-			} else {
-				result = entries[i].info.ModTime().After(entries[j].info.ModTime())
+	sortFileEntries := func(entries []fileEntry, flags *Flags) {
+		if len(entries) < 2 {
+			return
+		}
+		baseLess := func(a, b fileEntry) bool {
+			if flags.t {
+				if a.info.ModTime().Equal(b.info.ModTime()) {
+					return a.entry.Name() < b.entry.Name()
+				}
+				return a.info.ModTime().After(b.info.ModTime())
 			}
-		} else {
-			result = entries[i].entry.Name() < entries[j].entry.Name()
+			return a.entry.Name() < b.entry.Name()
 		}
+		less := baseLess
 		if flags.r {
-			return !result
+			less = func(a, b fileEntry) bool {
+				return baseLess(b, a)
+			}
 		}
-		return result
-	})
+
+		var qsort func(int, int)
+		qsort = func(left, right int) {
+			i, j := left, right
+			pivot := entries[(left+right)/2]
+			for i <= j {
+				for i <= right && less(entries[i], pivot) {
+					i++
+				}
+				for j >= left && less(pivot, entries[j]) {
+					j--
+				}
+				if i <= j {
+					entries[i], entries[j] = entries[j], entries[i]
+					i++
+					j--
+				}
+			}
+			if left < j {
+				qsort(left, j)
+			}
+			if i < right {
+				qsort(i, right)
+			}
+		}
+
+		qsort(0, len(entries)-1)
+	}
+
+	sortFileEntries(entries, flags)
 
 	if !flags.l {
 		for _, e := range entries {
@@ -456,23 +488,23 @@ func main() {
 		}
 	}
 
-	sort.Strings(invalidPaths)
+	sortStrings(invalidPaths)
 	for _, path := range invalidPaths {
 		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': No such file or directory\n", path)
 	}
 
-	sort.Strings(permissionPaths)
+	sortStrings(permissionPaths)
 	for _, path := range permissionPaths {
 		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': Permission denied\n", path)
 	}
 
-	sort.Strings(notDirPaths)
+	sortStrings(notDirPaths)
 	for _, path := range notDirPaths {
 		fmt.Fprintf(os.Stderr, "my-ls: cannot access '%s': Not a directory\n", path)
 	}
 
-	sort.Strings(fileArgs)
-	sort.Strings(dirArgs)
+	sortStrings(fileArgs)
+	sortStrings(dirArgs)
 
 	if len(fileArgs) > 0 {
 		if flags.l {

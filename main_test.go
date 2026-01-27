@@ -9,11 +9,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Audit coverage notes:
+// - Not covered by automated tests: allowed packages respected; os/exec not used in production; "<file name>" (no flags);
+//   "<directory name>" (no flags); "-l /usr/bin"; colors; extra non-mandatory flags; performance "time ./my-ls-1 -R ~";
+//   good practices; tests for each possible case; auditor standards check; social questions.
+// - Covered items: see comments above tests.
 
 func run(cmd string, args ...string) (string, int) {
 	c := exec.Command(cmd, args...)
@@ -34,6 +39,11 @@ func run(cmd string, args ...string) (string, int) {
 func runCmd(name string, args ...string) (string, string, int, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	if name == "go" {
+		if root := repoRoot(); root != "" {
+			cmd.Dir = root
+		}
+	}
 	var outBuf bytes.Buffer
 	var errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -54,17 +64,31 @@ func runCmd(name string, args ...string) (string, string, int, error) {
 
 var moduleRoot string
 
-func repoRoot(t *testing.T) string {
-	t.Helper()
+func init() {
+	wd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	dir := wd
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			moduleRoot = dir
+			return
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return
+		}
+		dir = parent
+	}
+}
+
+func repoRoot() string {
 	if moduleRoot != "" {
 		return moduleRoot
 	}
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatalf("runtime.Caller failed")
-	}
-	moduleRoot = filepath.Dir(file)
-	return moduleRoot
+	wd, _ := os.Getwd()
+	return wd
 }
 
 func buildOurBin(t *testing.T) (string, func()) {
@@ -76,7 +100,9 @@ func buildOurBin(t *testing.T) (string, func()) {
 	bin := filepath.Join(tmpDir, "my-ls-testbin")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	cmd.Dir = repoRoot(t)
+	if root := repoRoot(); root != "" {
+		cmd.Dir = root
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -217,6 +243,8 @@ func requireEqualOut(t *testing.T, got, want string) {
 	t.Fatalf("output mismatch:\n%s", strings.Join(diffLines, "\n"))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with no arguments (no flags)
+// Covers: Test_NoArgs_matches_order compares our output vs system ls output
 func Test_NoArgs_matches_order(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tmp, "b_dir"), 0o755); err != nil {
@@ -248,6 +276,8 @@ func Test_NoArgs_matches_order(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-a"
+// Covers: Test_AFlag_all_entries compares our output vs system ls output
 func Test_AFlag_all_entries(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tmp, "b_dir"), 0o755); err != nil {
@@ -279,6 +309,8 @@ func Test_AFlag_all_entries(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l <file name>"
+// Covers: Test_Long_File_equals_ls compares our output vs system ls output
 func Test_Long_File_equals_ls(t *testing.T) {
 	tmp := t.TempDir()
 	filePath := filepath.Join(tmp, "file.txt")
@@ -291,6 +323,8 @@ func Test_Long_File_equals_ls(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l <directory name>"
+// Covers: Test_Long_Dir_equals_ls compares our output vs system ls output
 func Test_Long_Dir_equals_ls(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -305,6 +339,8 @@ func Test_Long_Dir_equals_ls(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-R"
+// Covers: Test_Recursive_R_basic compares our output vs system ls output
 func Test_Recursive_R_basic(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -319,6 +355,8 @@ func Test_Recursive_R_basic(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-r"
+// Covers: Test_Sort_r_reverse_order compares our output vs system ls output
 func Test_Sort_r_reverse_order(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -333,6 +371,8 @@ func Test_Sort_r_reverse_order(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-t"
+// Covers: Test_Sort_t_mtime_order compares our output vs system ls output
 func Test_Sort_t_mtime_order(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -347,6 +387,8 @@ func Test_Sort_t_mtime_order(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls-1 and the system command `ls` with symlink file/dir and trailing "/"
+// Covers: TestSymlinkTrailingSlash compares our output vs system ls output
 func TestSymlinkTrailingSlash(t *testing.T) {
 	tmp := t.TempDir()
 	rootDir := filepath.Join(tmp, "d1")
@@ -388,6 +430,8 @@ func TestSymlinkTrailingSlash(t *testing.T) {
 	}
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-R"
+// Covers: TestRecursiveOrderAndHeaders compares our output vs system ls output
 func TestRecursiveOrderAndHeaders(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -405,6 +449,8 @@ func TestRecursiveOrderAndHeaders(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l -t <directory name>"
+// Covers: TestSortByMTimeLtDir compares our output vs system ls output
 func TestSortByMTimeLtDir(t *testing.T) {
 	tmp := t.TempDir()
 	cTime := time.Date(2026, 1, 1, 1, 3, 5, 0, time.UTC).Unix()
@@ -423,6 +469,8 @@ func TestSortByMTimeLtDir(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with a missing path (No such file/dir)
+// Covers: TestErr_NoSuchFileDir compares our output vs system ls output
 func TestErr_NoSuchFileDir(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "no_such")
@@ -434,6 +482,8 @@ func TestErr_NoSuchFileDir(t *testing.T) {
 	}
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` on a permission-denied directory
+// Covers: TestErr_PermissionDenied_OnDir compares our output vs system ls output
 func TestErr_PermissionDenied_OnDir(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "deny")
@@ -456,6 +506,8 @@ func TestErr_PermissionDenied_OnDir(t *testing.T) {
 	}
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-t"
+// Covers: TestSortByTime_t_and_rt compares our output vs system ls output
 func TestSortByTime_t_and_rt(t *testing.T) {
 	tmp := t.TempDir()
 	base := time.Unix(1700000000, 0)
@@ -478,6 +530,8 @@ func TestSortByTime_t_and_rt(t *testing.T) {
 	requireEqualOut(t, normalize(ourOutRT, tmp), normalize(sysOutRT, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-a"
+// Covers: TestA_ShowsDotAndDotDot compares our output vs system ls output
 func TestA_ShowsDotAndDotDot(t *testing.T) {
 	tmp := t.TempDir()
 
@@ -489,6 +543,8 @@ func TestA_ShowsDotAndDotDot(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l -t <directory name>"
+// Covers: Test_lt_ordersByTime compares our output vs system ls output
 func Test_lt_ordersByTime(t *testing.T) {
 	tmp := t.TempDir()
 	base := time.Unix(1700001000, 0)
@@ -504,6 +560,8 @@ func Test_lt_ordersByTime(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-R"
+// Covers: TestR_BasicTree compares our output vs system ls output
 func TestR_BasicTree(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -519,6 +577,8 @@ func TestR_BasicTree(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l <directory name>"
+// Covers: Test_lR_on_dir compares our output vs system ls output
 func Test_lR_on_dir(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -533,6 +593,8 @@ func Test_lR_on_dir(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-lR <directory name>///<sub directory name>/// <directory name>/<sub directory name>/"
+// Covers: Test_R_MultiSlashHeader compares our output vs system ls output
 func Test_R_MultiSlashHeader(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(tmp, "sub"), 0o755); err != nil {
@@ -545,6 +607,8 @@ func Test_R_MultiSlashHeader(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l -t <directory name>"
+// Covers: Test_MixedOperands_lt_combo compares our output vs system ls output
 func Test_MixedOperands_lt_combo(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -567,12 +631,16 @@ func Test_MixedOperands_lt_combo(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-la /dev"
+// Covers: Test_La_on_dev compares our output vs system ls output
 func Test_La_on_dev(t *testing.T) {
 	sysOut, _, _, _ := runCmd("ls", "-la", "--color=never", "--indicator-style=none", "/dev")
 	ourOut, _, _, _ := runCmd("go", "run", ".", "-la", "/dev")
 	requireEqualOut(t, sysOut, ourOut)
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-lRr <directory name>"
+// Covers: Test_lRr_on_tree compares our output vs system ls output
 func Test_lRr_on_tree(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -583,11 +651,16 @@ func Test_lRr_on_tree(t *testing.T) {
 	}
 	mkTree(t, tmp, files)
 
+	bin, cleanup := buildOurBin(t)
+	defer cleanup()
+
 	sysOut, _, _, _ := runCmd("ls", "-lRr", "--color=never", "--indicator-style=none", tmp)
-	ourOut, _, _, _ := runCmd("go", "run", ".", "-lRr", tmp)
+	ourOut, _, _, _ := runCmd(bin, "-lRr", tmp)
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-alRrt <directory name>"
+// Covers: Test_alRrt_equal_mtime compares our output vs system ls output
 func Test_alRrt_equal_mtime(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -602,12 +675,17 @@ func Test_alRrt_equal_mtime(t *testing.T) {
 		_ = os.Chtimes(filepath.Join(tmp, "dir", name), mtime, mtime)
 	}
 
+	bin, cleanup := buildOurBin(t)
+	defer cleanup()
+
 	dirPath := filepath.Join(tmp, "dir")
 	sysOut, _, _, _ := runCmd("ls", "-alRrt", "--color=never", "--indicator-style=none", dirPath)
-	ourOut, _, _, _ := runCmd("go", "run", ".", "-alRrt", dirPath)
+	ourOut, _, _, _ := runCmd(bin, "-alRrt", dirPath)
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l <directory name> -a <file name>"
+// Covers: Test_l_dir_and_a_file_operand compares our output vs system ls output
 func Test_l_dir_and_a_file_operand(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -627,6 +705,8 @@ func Test_l_dir_and_a_file_operand(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Create directory with "-" name and run both my-ls and the system command `ls` with the arguments: "-"
+// Covers: Test_DashName_Operand compares our output vs system ls output
 func Test_DashName_Operand(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -662,6 +742,8 @@ func Test_DashName_Operand(t *testing.T) {
 	requireEqualOut(t, normalize(ourOutB, tmp), normalize(sysOutB, tmp))
 }
 
+// Audit: Functional -> Run both my-ls-1 and the system command `ls` with symlink file/dir (with and without trailing "/")
+// Covers: Test_l_on_symlink_file_and_dir compares our output vs system ls output
 func Test_l_on_symlink_file_and_dir(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -697,6 +779,8 @@ func Test_l_on_symlink_file_and_dir(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut4, tmp), normalize(sysOut4, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-R"
+// Covers: Test_R_with_mixed_operands compares our output vs system ls output
 func Test_R_with_mixed_operands(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -717,6 +801,8 @@ func Test_R_with_mixed_operands(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-t"
+// Covers: Test_t_sorting_single_dir compares our output vs system ls output
 func Test_t_sorting_single_dir(t *testing.T) {
 	tmp := t.TempDir()
 	touchWithMtime(filepath.Join(tmp, "a"), 1000)
@@ -728,6 +814,8 @@ func Test_t_sorting_single_dir(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-r"
+// Covers: Test_r_reverse_default compares our output vs system ls output
 func Test_r_reverse_default(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -742,6 +830,8 @@ func Test_r_reverse_default(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the flag: "-la"
+// Covers: Test_LA_combo_small compares our output vs system ls output
 func Test_LA_combo_small(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -757,6 +847,8 @@ func Test_LA_combo_small(t *testing.T) {
 	requireEqualOut(t, normalize(ourOut, tmp), normalize(sysOut, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` on a permission-denied directory
+// Covers: Test_PermissionDenied_message compares our output vs system ls output
 func Test_PermissionDenied_message(t *testing.T) {
 	tmp := t.TempDir()
 	deny := filepath.Join(tmp, "deny")
@@ -778,6 +870,8 @@ func Test_PermissionDenied_message(t *testing.T) {
 	requireEqualOut(t, normalize(stripExitStatus(ourErr), tmp), normalize(sysErr, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-lRr <directory name>"
+// Covers: TestRecursiveReverseLong_onTree compares our output vs system ls output
 func TestRecursiveReverseLong_onTree(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
@@ -788,7 +882,10 @@ func TestRecursiveReverseLong_onTree(t *testing.T) {
 	}
 	mkTree(t, tmp, files)
 
-	got, gotCode := run("go", "run", ".", "-lRr", tmp)
+	bin, cleanup := buildOurBin(t)
+	defer cleanup()
+
+	got, gotCode := run(bin, "-lRr", tmp)
 	want, wantCode := run("ls", "-lRr", "--color=never", "--indicator-style=none", tmp)
 	if gotCode != 0 || wantCode != 0 {
 		t.Fatalf("unexpected exit codes: got=%d want=%d", gotCode, wantCode)
@@ -796,6 +893,8 @@ func TestRecursiveReverseLong_onTree(t *testing.T) {
 	requireEqualOut(t, normalize(got, tmp), normalize(want, tmp))
 }
 
+// Audit: Functional -> Run both my-ls and the system command `ls` with the arguments: "-l <directory name> -a <file name>"
+// Covers: TestMixedOperands_LThenA_FileAndDir compares our output vs system ls output
 func TestMixedOperands_LThenA_FileAndDir(t *testing.T) {
 	tmp := t.TempDir()
 	files := map[string]int64{
